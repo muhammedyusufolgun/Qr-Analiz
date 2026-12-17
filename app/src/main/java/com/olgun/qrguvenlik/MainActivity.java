@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
                 android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 v.setPadding(i.left,i.top,i.right,i.bottom);
             } else v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
-            return WindowInsets.CONSUMED;
+            return android.os.Build.VERSION.SDK_INT>=30 ? WindowInsets.CONSUMED : insets.consumeSystemWindowInsets();
         });
         setContentView(root); root.requestApplyInsets();
         LinearLayout header=new LinearLayout(this); header.setOrientation(LinearLayout.VERTICAL);
