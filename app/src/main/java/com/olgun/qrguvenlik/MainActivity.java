@@ -1,6 +1,8 @@
 package com.olgun.qrguvenlik;
 
 import android.app.Activity;
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -17,8 +19,6 @@ import android.view.WindowInsets;
 import android.widget.*;
 import com.google.zxing.*;
 import com.google.zxing.common.HybridBinarizer;
-import com.google.zxing.integration.android.IntentIntegrator;
-import com.google.zxing.integration.android.IntentResult;
 import java.io.InputStream;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -28,7 +28,8 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private final int BG=0xfff8fafc, WHITE=Color.WHITE, BLUE=0xff0284c7, NAVY=0xff0f172a, MUTED=0xff475569, BORDER=0xffdbe4ec;
-    private final int PICK=811;
+    private final int PICK=811, CAMERA_PERMISSION=812, SCAN=813;
+    private final int PARLIAMENT=0xff1b397c;
     private LinearLayout root, resultBox;
     private EditText input;
     private String current="";
@@ -48,9 +49,11 @@ public class MainActivity extends Activity {
         });
         setContentView(root); root.requestApplyInsets();
         LinearLayout header=new LinearLayout(this); header.setOrientation(LinearLayout.VERTICAL);
-        header.setBackgroundColor(WHITE); header.setPadding(dp(20),dp(14),dp(20),dp(14));
-        TextView title=text("QR Güvenlik",25,NAVY,true); header.addView(title);
-        header.addView(text("Önce incele, sonra aç.",14,MUTED,false)); root.addView(header);
+        header.setBackground(shape(PARLIAMENT,PARLIAMENT,18)); header.setPadding(dp(20),dp(15),dp(20),dp(15));
+        header.setGravity(android.view.Gravity.CENTER);
+        TextView title=text("QR Güvenlik",25,WHITE,true); title.setGravity(android.view.Gravity.CENTER); header.addView(title,new LinearLayout.LayoutParams(-1,-2));
+        TextView slogan=text("Önce incele, sonra aç.",14,WHITE,false); slogan.setGravity(android.view.Gravity.CENTER); header.addView(slogan,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout.LayoutParams headerParams=new LinearLayout.LayoutParams(-1,-2); headerParams.setMargins(dp(16),dp(12),dp(16),0); root.addView(header,headerParams);
         ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout content=new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL); content.setPadding(dp(16),dp(16),dp(16),dp(20)); scroll.addView(content);
@@ -58,7 +61,7 @@ public class MainActivity extends Activity {
         scan.addView(text("QR kodunu incele",20,NAVY,true));
         scan.addView(text("Bağlantı açmadan içeriğini görüntüleyin.",14,MUTED,false));
         Button camera=button("Kameradan tara",BLUE,WHITE); add(scan,camera,12);
-        camera.setOnClickListener(v->new IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE).setPrompt("QR kodunu çerçeveye hizalayın").setBeepEnabled(false).setOrientationLocked(false).initiateScan());
+        camera.setOnClickListener(v->startCameraScan());
         Button gallery=button("Galeriden QR seç",0xffe0f2fe,0xff075985); add(scan,gallery,8);
         gallery.setOnClickListener(v->{ Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("image/*"); i.addCategory(Intent.CATEGORY_OPENABLE); startActivityForResult(i,PICK); });
         LinearLayout manual=panel(content); manual.addView(text("Manuel inceleme",17,NAVY,true));
@@ -67,7 +70,6 @@ public class MainActivity extends Activity {
         Button analyze=button("İçeriği analiz et",BLUE,WHITE); add(manual,analyze,8);
         analyze.setOnClickListener(v->showResult(input.getText().toString()));
         resultBox=panel(content); resultBox.setVisibility(View.GONE);
-        TextView info=text("Çevrimdışı ve sezgisel analiz • Güvenlik garantisi vermez. Analiz sırasında hiçbir hedefe bağlanılmaz.",12,MUTED,false); add(content,info,2);
         TextView sign=text("Muhammed Yusuf OLGUN",12,MUTED,false); sign.setGravity(android.view.Gravity.CENTER); add(content,sign,12);
         if(state!=null && state.containsKey("raw")) showResult(state.getString("raw",""));
     }
@@ -113,10 +115,31 @@ public class MainActivity extends Activity {
         raw.codePoints().forEach(c->{ if(Character.getType(c)==Character.FORMAT || (Character.isISOControl(c) && c!='\n' && c!='\t')) b.append(String.format("\\u{%04X}",c)); else b.appendCodePoint(c); });
         return b.toString();
     }
+    private void startCameraScan() {
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            Toast.makeText(this,"Bu cihazda kamera bulunamadı. Galeriden QR seçebilirsiniz.",Toast.LENGTH_LONG).show(); return;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA},CAMERA_PERMISSION); return;
+        }
+        try { startActivityForResult(new Intent(this,CameraScanActivity.class),SCAN); }
+        catch (RuntimeException e) { new AlertDialog.Builder(this).setTitle("Kamera açılamadı").setMessage("Kamera başlatılamadı. Galeriden QR seçebilir veya tekrar deneyebilirsiniz.").setPositiveButton("Tamam",null).show(); }
+    }
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode==CAMERA_PERMISSION) {
+            if(grantResults.length>0 && grantResults[0]==PackageManager.PERMISSION_GRANTED) startCameraScan();
+            else new AlertDialog.Builder(this).setTitle("Kamera izni gerekli").setMessage("QR taramak için kamera izni verin veya galeriden QR seçin.").setNegativeButton("Kapat",null).setPositiveButton("Ayarlar",(d,w)->{
+                try { startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))); } catch(RuntimeException ignored) {}
+            }).show();
+        }
+    }
     @Override protected void onActivityResult(int request,int result,Intent data) {
-        IntentResult scanned=IntentIntegrator.parseActivityResult(request,result,data);
-        if(scanned!=null) { if(scanned.getContents()!=null) showResult(scanned.getContents()); return; }
         super.onActivityResult(request,result,data);
+        if(request==SCAN) {
+            if(result==RESULT_OK && data!=null) showResult(data.getStringExtra(CameraScanActivity.EXTRA_CONTENT));
+            return;
+        }
         if(request==PICK && result==RESULT_OK && data!=null && data.getData()!=null) {
             Uri uri=data.getData();
             Toast.makeText(this,"Görsel inceleniyor…",Toast.LENGTH_SHORT).show();
