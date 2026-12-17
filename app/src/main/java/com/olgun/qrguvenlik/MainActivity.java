@@ -75,7 +75,7 @@ public class MainActivity extends Activity {
         Button report=button("Rapor",PARLIAMENT,WHITE); add(scan,report,8); report.setOnClickListener(v->startActivity(new Intent(this,ReportActivity.class)));
         LinearLayout manual=panel(content); manual.addView(text("Manuel inceleme",17,NAVY,true));
         input=new EditText(this); input.setTextColor(NAVY); input.setHintTextColor(MUTED); input.setHint("Bağlantı veya QR içeriği"); input.setTextSize(15); input.setMinLines(2); input.setMaxLines(4); input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        input.setPadding(dp(12),dp(10),dp(12),dp(10)); input.setBackground(shape(BG,BORDER,8)); add(manual,input,10);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(32768)}); input.setPadding(dp(12),dp(10),dp(12),dp(10)); input.setBackground(shape(BG,BORDER,8)); add(manual,input,10);
         Button analyze=button("İçeriği analiz et",BLUE,WHITE); add(manual,analyze,8);
         analyze.setOnClickListener(v->{generation++; hideImage(); showResult(input.getText().toString(),"Manuel",true);});
         resultBox=panel(content); resultBox.setVisibility(View.GONE);
@@ -105,6 +105,14 @@ public class MainActivity extends Activity {
         TextView status=text(r.label(),17,fg,true); status.setPadding(dp(12),dp(10),dp(12),dp(10)); status.setBackground(shape(bg,bg,8)); add(resultBox,status,9);
         add(resultBox,text("Tür: "+r.type+" • "+origin+(onlineDone?" • Çevrimiçi":" • Çevrimdışı"),14,NAVY,true),12);
         add(resultBox,text("Gösterge puanı: "+r.score+"/100 (olasılık veya güvenilirlik yüzdesi değildir)",13,MUTED,true),8);
+        ProgressBar meter=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);meter.setMax(100);meter.setProgress(r.score);meter.setProgressTintList(android.content.res.ColorStateList.valueOf(fg));add(resultBox,meter,4);
+        add(resultBox,text("Karar: "+r.decision(),15,fg,true),8);
+        add(resultBox,text(r.serious+" ciddi • "+r.caution+" dikkat göstergesi",13,MUTED,false),4);
+        if(!r.details.isEmpty()){
+            add(resultBox,text("Teknik inceleme",15,NAVY,true),12);
+            for(Map.Entry<String,String> item:r.details.entrySet())add(resultBox,text(item.getKey()+": "+item.getValue(),13,MUTED,false),4);
+        }
+        if(!onlineDone&&r.type.equals("İnternet bağlantısı"))add(resultBox,text("Çevrimiçi tehdit filtresi / DNSSEC / TLS / kayıt bilgisi: henüz sorgulanmadı.",12,MUTED,false),6);
         if(!r.host.isEmpty()) { TextView host=text("Gerçek hedef (sunucu): "+r.host,15,NAVY,true); host.setTextIsSelectable(true); add(resultBox,host,6); }
         add(resultBox,text("QR içeriği (ham veri)",13,MUTED,true),12);
         TextView payload=text(displayRaw(raw),15,NAVY,false); payload.setTextIsSelectable(true); payload.setPadding(dp(12),dp(10),dp(12),dp(10)); payload.setBackground(shape(BG,BORDER,8)); add(resultBox,payload,5);
@@ -142,12 +150,14 @@ public class MainActivity extends Activity {
     private void confirmOnline(String raw,String origin,RiskAnalyzer.Result r,Button deep,Button open) {
         String domain=OnlineCheck.registrable(r.host);
         if(domain==null)return;
-        final boolean[] tls={r.risk!=2};
+        boolean tlsPort=false;try{java.net.URI u=new java.net.URI(raw.trim());tlsPort="https".equalsIgnoreCase(u.getScheme())&&(u.getPort()==-1||u.getPort()==443);}catch(Exception ignored){}
+        final boolean eligibleTls=tlsPort;
+        final boolean[] tls={r.risk!=2&&eligibleTls};
         String[] choices={"Hedefe yalnızca TLS el sıkışması yap (443, sayfayı açma)"};
         // Use a checkbox inside the confirmation rather than make any network request automatically.
         LinearLayout dialogContent=new LinearLayout(this);dialogContent.setOrientation(LinearLayout.VERTICAL);dialogContent.setPadding(dp(20),dp(8),dp(20),dp(8));
         dialogContent.addView(text("Cloudflare zararlı alan adı DNS filtresine yalnızca hedef sunucu ("+r.host+"), IANA dizininden seçilen kayıt servisine yalnızca kayıtlı alan adı ("+domain+") gönderilecek. Tam QR, URL yolu, sorgu parametreleri ve parolalar gönderilmez. Servisler IP adresinizi görebilir.",14,NAVY,false));
-        CheckBox box=new CheckBox(this);box.setText(choices[0]);box.setChecked(tls[0]);box.setOnCheckedChangeListener((b,checked)->tls[0]=checked);dialogContent.addView(box);
+        CheckBox box=new CheckBox(this);box.setText(choices[0]);box.setChecked(tls[0]);box.setEnabled(eligibleTls);if(!eligibleTls)box.setText("TLS kontrolü: QR HTTPS/443 adresi değil; atlanacak");box.setOnCheckedChangeListener((b,checked)->tls[0]=checked);dialogContent.addView(box);
         new AlertDialog.Builder(this).setTitle("Çevrimiçi analiz onayı").setView(dialogContent).setNegativeButton("Vazgeç",null).setPositiveButton("Onayla ve sorgula",(d,w)->{
             final int token=generation; final boolean direct=tls[0];
             deep.setEnabled(false);deep.setText("Çevrimiçi kontrol sürüyor…");open.setEnabled(false);

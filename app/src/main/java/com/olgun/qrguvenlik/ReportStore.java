@@ -30,8 +30,9 @@ final class ReportStore {
     void add(String source,RiskAnalyzer.Result r) {
         String safeHost=r.host.length()>253?r.host.substring(0,253):r.host;
         List<Row> rows=list();
+        StringBuilder detail=new StringBuilder("Karar: "+r.decision()+"\n"+r.serious+" ciddi / "+r.caution+" dikkat göstergesi\n");for(Map.Entry<String,String> item:r.details.entrySet())detail.append(item.getKey()).append(": ").append(item.getValue()).append("\n");
         // Never persist the raw QR, passwords, tokens, paths, contact data, image or message.
-        rows.add(0,new Row(System.currentTimeMillis(),source,r.type,r.label(),r.score,safeHost,android.text.TextUtils.join("\n",r.findings),android.text.TextUtils.join("\n",r.recommendations)));
+        rows.add(0,new Row(System.currentTimeMillis(),source,r.type,r.label(),r.score,safeHost,detail.toString()+android.text.TextUtils.join("\n",r.findings),android.text.TextUtils.join("\n",r.recommendations)));
         JSONArray a=new JSONArray();
         try{for(int i=0;i<Math.min(MAX,rows.size());i++)a.put(rows.get(i).json());prefs.edit().putString(KEY,a.toString()).apply();}catch(JSONException ignored){}
     }

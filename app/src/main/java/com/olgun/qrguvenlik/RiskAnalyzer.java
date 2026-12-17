@@ -10,7 +10,12 @@ public final class RiskAnalyzer {
         public String type="Metin",host="",safeUrl=null;
         public final List<String> findings=new ArrayList<>(), recommendations=new ArrayList<>();
         public int risk=0, score=0;
+        public final Map<String,String> details=new LinkedHashMap<>();
+        public int serious=0, caution=0;
+        void detail(String key,String value){details.put(key,value);}
+        public String decision(){return risk==2?"Açmayın / işlemi uygulamayın":risk==1?"Bağımsız doğrulama gerekli":"Belirgin risk yok; kaynağı yine de doğrulayın";}
         void warn(int level,String message,String recommendation) {
+            if(level==2)serious++;else if(level==1)caution++;
             risk=Math.max(risk,level);
             score=Math.min(100,score+(level==2?70:25));
             if(score>=70) risk=2;
@@ -29,6 +34,16 @@ public final class RiskAnalyzer {
         return !h.contains(".") || h.matches("^(127|10|0)\\..*")||h.startsWith("192.168.")||h.startsWith("169.254.")||h.matches("^172\\.(1[6-9]|2[0-9]|3[01])\\..*")||h.matches("^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\..*");
     }
     public static Result analyze(String raw) {
+        if(raw!=null&&raw.length()>32768){
+            Result large=new Result();large.warn(2,"İçerik analiz boyutu sınırını aşıyor.","İçeriği küçük parçalara ayırın; bu veriyi doğrudan çalıştırmayın.");return large;
+        }
+        Result r=basic(raw);
+        AdvancedAnalysis.inspect(raw,r);
+        if(r.risk>0)r.findings.remove("Yapısal kontrollerde belirgin gösterge bulunmadı.");
+        if(r.risk==2)r.safeUrl=null;
+        return r;
+    }
+    private static Result basic(String raw) {
         Result r=new Result();
         if(raw==null||raw.trim().isEmpty()){r.warn(1,"İçerik boş.","QR kodunu yeniden okutun.");return r;}
         String s=raw.trim(),lower=s.toLowerCase(Locale.ROOT);
@@ -36,7 +51,7 @@ public final class RiskAnalyzer {
         if(invisible)r.warn(2,"Görünmez veya yön değiştiren kontrol karakterleri bulundu.","Görünen metne güvenmeyin; kaynağı bağımsız doğrulayın.");
         if(lower.startsWith("wifi:")){
             r.type="Wi-Fi";r.warn(1,"Ağ bilgisi ve parola içerebilir.","Yalnızca tanıdığınız ağa bağlanın; parolayı paylaşmayın.");
-            if(any(lower,"t:nopass;","t:wep;","t:;"))r.warn(2,"Açık veya zayıf şifrelemeli ağ bilgisi olabilir.","Güvenli olmayan ağlarda hassas işlem yapmayın.");return r;
+            return r;
         }
         if(lower.startsWith("begin:vcard")||lower.startsWith("mecard:")){r.type="Kişi kartı";r.warn(1,"Kişisel iletişim bilgileri içeriyor olabilir.","Kişiyi doğrulamadan kaydetmeyin; kişisel verileri paylaşmayın.");return r;}
         if(lower.startsWith("mailto:")||lower.startsWith("matmsg:")){r.type="E-posta";r.warn(1,"Adres ve ileti içeriği bulunabilir.","Alıcıyı doğrulayın; parola veya doğrulama kodu göndermeyin.");return r;}

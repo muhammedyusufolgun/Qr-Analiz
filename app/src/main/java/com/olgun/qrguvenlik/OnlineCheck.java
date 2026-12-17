@@ -20,12 +20,15 @@ final class OnlineCheck {
     }
     static final class Result {
         final List<Finding> items=new ArrayList<>();
+        final Map<String,String> details=new LinkedHashMap<>();
+        void detail(String key,String value){details.put(key,value);}
         void add(int l,String t,String a){items.add(new Finding(l,t,a));}
         void apply(RiskAnalyzer.Result r){
             for(Finding f:items){
                 if(f.level>0)r.warn(f.level,"Çevrimiçi: "+f.text,f.advice);
                 else {r.findings.add("Çevrimiçi: "+f.text);if(!f.advice.isEmpty())r.advise(f.advice);}
             }
+            for(Map.Entry<String,String> entry:details.entrySet())r.detail(entry.getKey(),entry.getValue());
             if(r.risk==2)r.safeUrl=null;
         }
     }
@@ -45,17 +48,17 @@ final class OnlineCheck {
         String domain=registrable(host);
         if(domain==null){result.add(0,"Kayıtlı genel alan adı ayrıştırılamadı; çevrimiçi sorgu yapılmadı.","");return result;}
         List<InetAddress> addresses=new ArrayList<>();
-        boolean blocked=false, unsafeAddress=false, dnsOk=false;
+        boolean blocked=false, unsafeAddress=false, dnsOk=false, dnssec=false; int successfulQueries=0; Set<String> aliases=new LinkedHashSet<>();
         try{
             for(String type:new String[]{"A","AAAA"}){
                 try{
                     JSONObject json=getJson(DNS+"?name="+URLEncoder.encode(host,"UTF-8")+"&type="+type,"application/dns-json");
                     if(json.optInt("Status",-1)!=0||json.optBoolean("TC",false))continue;
-                    dnsOk=true;
+                    dnsOk=true;successfulQueries++; if(json.optBoolean("AD",false))dnssec=true;
                     JSONArray list=json.optJSONArray("Answer");if(list==null)continue;
                     for(int i=0;i<list.length();i++){
                         JSONObject answer=list.optJSONObject(i);if(answer==null)continue;
-                        int t=answer.optInt("type");if(t!=1&&t!=28)continue;
+                        int t=answer.optInt("type");if(t==5){aliases.add(answer.optString("data"));continue;}if(t!=1&&t!=28)continue;
                         String data=answer.optString("data").trim();
                         if(data.equals("0.0.0.0")||data.equals("::")||data.equals("0:0:0:0:0:0:0:0")){blocked=true;continue;}
                         InetAddress addr=numericAddress(data);
@@ -64,13 +67,16 @@ final class OnlineCheck {
                     }
                 }catch(Exception ignored){}
             }
+            result.detail("DNS sorgu kapsamı",successfulQueries+"/2 A/AAAA yanıtı; "+addresses.size()+" genel IP; "+aliases.size()+" CNAME göstergesi");
+            result.detail("DNSSEC",dnssec?"En az bir yanıt doğrulanmış veri (AD) işaretli":"AD doğrulaması görülmedi; bu tek başına risk kanıtı değildir");
+            result.detail("DNS tehdit filtresi",blocked?"Engelleme sinyali":dnsOk&&!addresses.isEmpty()?"Engelleme görülmedi":"Belirsiz / sonuç alınamadı");
             if(blocked)result.add(2,"Cloudflare zararlı alan adı DNS filtresi engelleme/sinkhole sinyali döndürdü.","Adresi açmayın; yanlış pozitif olasılığında kurumun resmî kaynağından teyit edin.");
             else if(dnsOk&&!addresses.isEmpty())result.add(0,"Cloudflare zararlı alan adı filtresinde engelleme sinyali görülmedi. Bu güvenli olduğu anlamına gelmez.","");
             else result.add(0,"DNS tehdit kontrolü kesin sonuç vermedi (cevap yok veya hata).","Sonuç alınamayan bir kontrolü olumlu kabul etmeyin.");
             if(unsafeAddress)result.add(2,"DNS yanıtında genel internete ait olmayan adres tespit edildi.","Yerel ağ erişimi önlendi; hedefi açmayın.");
         }catch(Exception e){result.add(0,"DNS tehdit kontrolü yapılamadı.","Sonuç alınamayan bir kontrolü olumlu kabul etmeyin.");}
-        if(!tlsConsent)result.add(0,"TLS kontrolü kullanıcı tercihi nedeniyle yapılmadı.","");
-        else if(blocked||unsafeAddress||addresses.isEmpty())result.add(0,"TLS bağlantısı güvenlik nedeniyle veya geçerli DNS cevabı olmadığı için kurulmadı.","");
+        if(!tlsConsent){result.detail("TLS kontrolü","Yapılmadı / kullanıcı tercihi veya port kapsamı");result.add(0,"TLS kontrolü yapılmadı (kullanıcı tercihi veya URL port kapsamı).","");}
+        else if(blocked||unsafeAddress||addresses.isEmpty()){result.detail("TLS kontrolü","Atlandı / DNS veya güvenlik kısıtı");result.add(0,"TLS bağlantısı güvenlik nedeniyle veya geçerli DNS cevabı olmadığı için kurulmadı.","");}
         else checkTls(host,addresses,result);
         checkRdap(domain,result);
         result.add(0,"Çevrimiçi sorgu zamanı: "+date(new Date(),"yyyy-MM-dd HH:mm:ss 'UTC'")+". Tam URL, sayfa içeriği ve yönlendirmeler sorgulanmadı.","Olumlu DNS/TLS/kayıt sonucu sitenin içeriğini veya gerçek sahibini doğrulamaz.");
@@ -82,7 +88,7 @@ final class OnlineCheck {
         HttpsURLConnection c=(HttpsURLConnection)u.openConnection();
         try{
             c.setConnectTimeout(TIMEOUT);c.setReadTimeout(TIMEOUT);c.setInstanceFollowRedirects(false);
-            c.setRequestMethod("GET");c.setRequestProperty("Accept",accept);c.setRequestProperty("User-Agent","QR-Guvenlik/1.3");c.setUseCaches(false);
+            c.setRequestMethod("GET");c.setRequestProperty("Accept",accept);c.setRequestProperty("User-Agent","QR-Guvenlik/1.4");c.setUseCaches(false);
             if(c.getResponseCode()!=200)throw new IOException("HTTP yanıtı başarısız");
             try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buffer=new byte[8192];int n;
@@ -117,19 +123,23 @@ final class OnlineCheck {
             JSONObject record=getJson(base+"domain/"+domain,"application/rdap+json, application/json");
             String ldh=record.optString("ldhName");
             if(!ldh.isEmpty()&&!ldh.equalsIgnoreCase(domain))throw new IOException("Alan adı eşleşmedi");
-            JSONArray events=record.optJSONArray("events");Date registered=null;
+            JSONArray events=record.optJSONArray("events");Date registered=null, expires=null;
             if(events!=null)for(int i=0;i<events.length();i++){
-                JSONObject event=events.optJSONObject(i);if(event==null||!"registration".equalsIgnoreCase(event.optString("eventAction")))continue;
-                Date d=parseDay(event.optString("eventDate"));if(d!=null&&(registered==null||d.before(registered)))registered=d;
+                JSONObject event=events.optJSONObject(i);if(event==null)continue;
+                String action=event.optString("eventAction");Date d=parseDay(event.optString("eventDate"));
+                if(d!=null&&"registration".equalsIgnoreCase(action)&&(registered==null||d.before(registered)))registered=d;
+                if(d!=null&&"expiration".equalsIgnoreCase(action)&&(expires==null||d.after(expires)))expires=d;
             }
+            if(expires!=null)r.detail("RDAP kayıt bitiş tarihi",date(expires,"yyyy-MM-dd")+" (sicil verisi; değişebilir)");
             if(registered==null)throw new IOException("Kayıt tarihi yok");
             long age=(System.currentTimeMillis()-registered.getTime())/86400000L;
             if(age<0)throw new IOException("Geçersiz tarih");
+            r.detail("RDAP kayıt yaşı",age+" gün (kayıt tarihi "+date(registered,"yyyy-MM-dd")+")");
             String info=domain+" RDAP ilk kayıt tarihi: "+date(registered,"yyyy-MM-dd")+" (yaklaşık "+age+" gün).";
             if(age<30)r.add(1,info+" Çok yeni alan adı.","Yeni alan adı tek başına saldırı kanıtı değildir; özellikle ödeme ve giriş taleplerini doğrulayın.");
             else if(age<90)r.add(1,info+" Yakın tarihli alan adı.","Alan adının kurumla ilişkisini bağımsız doğrulayın.");
             else r.add(0,info+" Kayıt yaşı güvenlik garantisi değildir.","");
-        }catch(Exception e){r.add(0,"RDAP kayıt tarihi alınamadı veya ilgili sicil erişime izin vermedi.","Kayıt yaşı bilinmiyor; olumlu kabul etmeyin.");}
+        }catch(Exception e){r.detail("RDAP kayıt yaşı","Belirsiz / alınamadı");r.add(0,"RDAP kayıt tarihi alınamadı veya ilgili sicil erişime izin vermedi.","Kayıt yaşı bilinmiyor; olumlu kabul etmeyin.");}
     }
     static Date parseDay(String value){
         if(value==null||!value.matches("\\d{4}-\\d{2}-\\d{2}.*"))return null;
@@ -156,6 +166,10 @@ final class OnlineCheck {
                     if(chain.length==0||!(chain[0] instanceof X509Certificate))throw new SSLPeerUnverifiedException("Sertifika yok");
                     X509Certificate cert=(X509Certificate)chain[0];cert.checkValidity();
                     long remaining=(cert.getNotAfter().getTime()-System.currentTimeMillis())/86400000L;
+                    result.detail("TLS kontrolü","Sertifika zinciri ve sunucu adı doğrulandı (443)");
+                    result.detail("TLS protokolü",session.getProtocol());
+                    result.detail("Sertifika geçerlilik aralığı",date(cert.getNotBefore(),"yyyy-MM-dd")+" — "+date(cert.getNotAfter(),"yyyy-MM-dd"));
+                    result.detail("Sertifika SHA-256",fingerprint(cert.getEncoded()));
                     String summary="443/TLS: platform sertifika zinciri ve sunucu adı doğrulandı; "+session.getProtocol()+", bitiş "+date(cert.getNotAfter(),"yyyy-MM-dd")+".";
                     if(remaining<14)result.add(1,summary+" Sertifika yakında sona erecek.","Sertifika durumunu kurumun resmî kanalı üzerinden teyit edin.");
                     else result.add(0,summary,"TLS yalnızca bağlantı ve sertifika doğrulamasıdır; site içeriğinin güvenli olduğunu kanıtlamaz.");
@@ -164,8 +178,13 @@ final class OnlineCheck {
             }catch(SSLHandshakeException|SSLPeerUnverifiedException|java.security.cert.CertificateException e){invalid=true;}
             catch(Exception ignored){}
         }
+        result.detail("TLS kontrolü",invalid?"Sertifika/bağlantı doğrulama hatası":"Belirsiz / ulaşılamadı");
         if(invalid)result.add(2,"443/TLS sertifika veya güvenli bağlantı doğrulaması başarısız.","Sertifika uyarısını atlamayın; bağlantıyı açmayın.");
         else result.add(0,"443/TLS kontrolü sonuçlanmadı (erişim, zaman aşımı veya hizmet yok).","TLS durumunu olumlu kabul etmeyin.");
+    }
+    private static String fingerprint(byte[] bytes)throws Exception{
+        byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+        StringBuilder b=new StringBuilder();for(byte x:hash)b.append(String.format(Locale.ROOT,"%02X",x&255));return b.toString();
     }
     static InetAddress numericAddress(String raw){
         try{

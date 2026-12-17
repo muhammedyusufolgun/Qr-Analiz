@@ -23,11 +23,11 @@ jobs:
       - name: Prepare APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/QR-Guvenlik-v1.3.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/QR-Guvenlik-v1.4.apk
           cd dist
-          sha256sum QR-Guvenlik-v1.3.apk > SHA256SUMS.txt
+          sha256sum QR-Guvenlik-v1.4.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: QR-Guvenlik-v1.3
+          name: QR-Guvenlik-v1.4
           path: dist/
           if-no-files-found: error
