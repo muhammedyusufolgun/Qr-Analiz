@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private EditText input;
     private String current="";
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService onlineWorker=Executors.newSingleThreadExecutor();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -94,12 +95,15 @@ public class MainActivity extends Activity {
         current=raw; source=origin;
         RiskAnalyzer.Result r=RiskAnalyzer.analyze(raw);
         if(save)reports.add(origin,r);
+        renderResult(raw,origin,r,false);
+    }
+    private void renderResult(String raw,String origin,RiskAnalyzer.Result r,boolean onlineDone) {
         resultBox.removeAllViews(); resultBox.setVisibility(View.VISIBLE);
         resultBox.addView(text("Analiz sonucu",19,NAVY,true));
         int fg=r.risk==2?0xff991b1b:r.risk==1?0xff92400e:0xff166534;
         int bg=r.risk==2?0xfffee2e2:r.risk==1?0xfffef3c7:0xffdcfce7;
         TextView status=text(r.label(),17,fg,true); status.setPadding(dp(12),dp(10),dp(12),dp(10)); status.setBackground(shape(bg,bg,8)); add(resultBox,status,9);
-        add(resultBox,text("Tür: "+r.type+" • "+origin,14,NAVY,true),12);
+        add(resultBox,text("Tür: "+r.type+" • "+origin+(onlineDone?" • Çevrimiçi":" • Çevrimdışı"),14,NAVY,true),12);
         add(resultBox,text("Gösterge puanı: "+r.score+"/100 (olasılık veya güvenilirlik yüzdesi değildir)",13,MUTED,true),8);
         if(!r.host.isEmpty()) { TextView host=text("Gerçek hedef (sunucu): "+r.host,15,NAVY,true); host.setTextIsSelectable(true); add(resultBox,host,6); }
         add(resultBox,text("QR içeriği (ham veri)",13,MUTED,true),12);
@@ -109,7 +113,7 @@ public class MainActivity extends Activity {
         add(resultBox,text("Güvenlik önerileri",15,NAVY,true),14);
         for(String rec:r.recommendations)add(resultBox,text("• "+rec,14,MUTED,false),5);
         if(r.risk==2 && r.type.equals("İnternet bağlantısı"))add(resultBox,text("Yüksek risk nedeniyle tarayıcıda açma engellendi.",14,0xff991b1b,true),8);
-        add(resultBox,text("Düşük risk, güvenli site anlamına gelmez. Yönlendirmeler, site içeriği ve itibarı çevrimdışı doğrulanamaz.",12,MUTED,false),10);
+        add(resultBox,text(onlineDone?"Çevrimiçi kontroller hedef sayfayı açmaz; tam URL, sayfa içeriği ve yönlendirme doğrulanmaz. Engelleme bulunmaması güvenlik garantisi değildir.":"Düşük risk güvenli site anlamına gelmez. İsteğe bağlı çevrimiçi kontrol ile DNS tehdit filtresi, TLS ve kayıt yaşı incelenebilir.",12,MUTED,false),10);
         Button copy=button("Ham içeriği kopyala",0xffe0f2fe,0xff075985); add(resultBox,copy,12);
         copy.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("İçerik kopyalansın mı?").setMessage("QR içeriği özel bilgiler veya parola içerebilir.").setNegativeButton("Vazgeç",null).setPositiveButton("Kopyala",(d,w)->{
             ClipData clip=ClipData.newPlainText("QR içeriği",raw);
@@ -117,8 +121,13 @@ public class MainActivity extends Activity {
             ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(clip);
             Toast.makeText(this,"İçerik kopyalandı.",Toast.LENGTH_SHORT).show();
         }).show());
+        final Button open=button("Tarayıcıda aç",BLUE,WHITE);
+        if(r.type.equals("İnternet bağlantısı") && OnlineCheck.eligible(r.host) && !onlineDone) {
+            Button deep=button("Çevrimiçi derin analiz",PARLIAMENT,WHITE); add(resultBox,deep,8);
+            deep.setOnClickListener(v->confirmOnline(raw,origin,r,deep,open));
+        }
         if(r.safeUrl!=null) {
-            Button open=button("Tarayıcıda aç",r.risk==2?0xffb91c1c:BLUE,WHITE); add(resultBox,open,8);
+            add(resultBox,open,8);
             open.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Bağlantı açılacak")
                 .setMessage(r.label()+"\n\nHedef: "+r.host+"\n\n"+r.safeUrl+"\n\nBu adresin güvenilirliği doğrulanmadı. Açmak istiyor musunuz?")
                 .setNegativeButton("Vazgeç",null).setPositiveButton("Aç",(d,w)->{
@@ -129,6 +138,29 @@ public class MainActivity extends Activity {
         Button clear=button("Sonucu temizle",BG,MUTED); add(resultBox,clear,8);
         clear.setOnClickListener(v->resetHome());
         resultBox.post(()->resultBox.requestRectangleOnScreen(new android.graphics.Rect(0,0,resultBox.getWidth(),dp(360)),true));
+    }
+    private void confirmOnline(String raw,String origin,RiskAnalyzer.Result r,Button deep,Button open) {
+        String domain=OnlineCheck.registrable(r.host);
+        if(domain==null)return;
+        final boolean[] tls={r.risk!=2};
+        String[] choices={"Hedefe yalnızca TLS el sıkışması yap (443, sayfayı açma)"};
+        // Use a checkbox inside the confirmation rather than make any network request automatically.
+        LinearLayout dialogContent=new LinearLayout(this);dialogContent.setOrientation(LinearLayout.VERTICAL);dialogContent.setPadding(dp(20),dp(8),dp(20),dp(8));
+        dialogContent.addView(text("Cloudflare zararlı alan adı DNS filtresine yalnızca hedef sunucu ("+r.host+"), IANA dizininden seçilen kayıt servisine yalnızca kayıtlı alan adı ("+domain+") gönderilecek. Tam QR, URL yolu, sorgu parametreleri ve parolalar gönderilmez. Servisler IP adresinizi görebilir.",14,NAVY,false));
+        CheckBox box=new CheckBox(this);box.setText(choices[0]);box.setChecked(tls[0]);box.setOnCheckedChangeListener((b,checked)->tls[0]=checked);dialogContent.addView(box);
+        new AlertDialog.Builder(this).setTitle("Çevrimiçi analiz onayı").setView(dialogContent).setNegativeButton("Vazgeç",null).setPositiveButton("Onayla ve sorgula",(d,w)->{
+            final int token=generation; final boolean direct=tls[0];
+            deep.setEnabled(false);deep.setText("Çevrimiçi kontrol sürüyor…");open.setEnabled(false);
+            onlineWorker.execute(()->{
+                OnlineCheck.Result found;
+                try{found=OnlineCheck.check(r.host,direct);}catch(Exception e){found=new OnlineCheck.Result();found.add(0,"Çevrimiçi kontrol tamamlanamadı.","Bağlantının güvenilir olduğunu varsaymayın.");}
+                final OnlineCheck.Result response=found;
+                runOnUiThread(()->{
+                    if(isDestroyed()||isFinishing()||generation!=token||!current.equals(raw))return;
+                    response.apply(r);reports.add(origin+" • Çevrimiçi",r);renderResult(raw,origin,r,true);
+                });
+            });
+        }).show();
     }
     private static String displayRaw(String raw) {
         StringBuilder b=new StringBuilder();
@@ -187,7 +219,7 @@ public class MainActivity extends Activity {
         }
     }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); if(!current.isEmpty()) {out.putString("raw",current);out.putString("source",source);} }
-    @Override protected void onDestroy() { worker.shutdownNow(); super.onDestroy(); }
+    @Override protected void onDestroy() { worker.shutdownNow(); onlineWorker.shutdownNow(); super.onDestroy(); }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private GradientDrawable shape(int fill,int stroke,int radius) { GradientDrawable d=new GradientDrawable(); d.setColor(fill); d.setCornerRadius(dp(radius)); d.setStroke(dp(1),stroke); return d; }
     private TextView text(String value,int sp,int color,boolean bold) { TextView t=new TextView(this); t.setText(value); t.setTextColor(color); t.setTextSize(sp); if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD); return t; }
