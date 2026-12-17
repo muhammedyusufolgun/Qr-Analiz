@@ -177,10 +177,22 @@ final class AdvancedAnalysis {
     static int crc16(byte[] bytes){int crc=0xffff;for(byte b:bytes){crc^=(b&255)<<8;for(int i=0;i<8;i++)crc=(crc&0x8000)!=0?(crc<<1)^0x1021:crc<<1;crc&=0xffff;}return crc;}
     private static void payment(String s,RiskAnalyzer.Result r){
         r.detail("Ödeme biçimi","EMV benzeri QR");
-        byte[] b=s.getBytes(StandardCharsets.UTF_8);int i=0,tags=0;boolean valid=false,malformed=false;
-        while(i<b.length){if(i+4>b.length){malformed=true;break;}String tag=new String(b,i,2,StandardCharsets.US_ASCII),len=new String(b,i+2,2,StandardCharsets.US_ASCII);if(!tag.matches("[0-9]{2}")||!len.matches("[0-9]{2}")){malformed=true;break;}int n=Integer.parseInt(len);i+=4;if(i+n>b.length){malformed=true;break;}tags++;
-            if(tag.equals("63")){String expected=new String(b,i,n,StandardCharsets.US_ASCII);valid=n==4&&i+n==b.length&&expected.equalsIgnoreCase(String.format(Locale.ROOT,"%04X",crc16(Arrays.copyOf(b,i))));break;}
-            i+=n;
+        int i=0;boolean valid=false,malformed=false;
+        // EMV lengths describe characters; CRC operates on the UTF-8 encoded prefix.
+        Set<String> seen=new HashSet<>();
+        while(i<s.length()){
+            if(i+4>s.length()){malformed=true;break;}
+            String tag=s.substring(i,i+2),len=s.substring(i+2,i+4);
+            if(!tag.matches("[0-9]{2}")||!len.matches("[0-9]{2}")||!seen.add(tag)){malformed=true;break;}
+            int n=Integer.parseInt(len);i+=4;
+            if(n<1||s.codePointCount(i,s.length())<n){malformed=true;break;}
+            int next=s.offsetByCodePoints(i,n);
+            if(tag.equals("63")){
+                String expected=s.substring(i,next);
+                valid=n==4&&next==s.length()&&expected.matches("(?i)[0-9a-f]{4}")&&expected.equalsIgnoreCase(String.format(Locale.ROOT,"%04X",crc16(s.substring(0,i).getBytes(StandardCharsets.UTF_8))));
+                break;
+            }
+            i=next;
         }
         r.detail("Ödeme bütünlük kontrolü",valid?"CRC-16 uygun (alıcı kimliği doğrulanmadı)":"CRC-16 veya alan yapısı doğrulanamadı");
         if(!valid||malformed)r.warn(2,"Ödeme QR bütünlük kontrolü başarısız veya eksik.","Ödeme verisini kullanmayın; alıcıdan doğrulanmış yeni kod isteyin.");
