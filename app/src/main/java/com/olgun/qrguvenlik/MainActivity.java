@@ -31,12 +31,18 @@ public class MainActivity extends Activity {
     private final int PICK=811, CAMERA_PERMISSION=812, SCAN=813;
     private final int PARLIAMENT=0xff1b397c;
     private LinearLayout root, resultBox;
+    private ScrollView scroll;
+    private ImageView selectedImage;
+    private int generation=0;
+    private ReportStore reports;
+    private String source="Manuel";
     private EditText input;
     private String current="";
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        reports=new ReportStore(this);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(BG);
@@ -53,8 +59,8 @@ public class MainActivity extends Activity {
         header.setGravity(android.view.Gravity.CENTER);
         TextView title=text("QR Güvenlik",25,WHITE,true); title.setGravity(android.view.Gravity.CENTER); header.addView(title,new LinearLayout.LayoutParams(-1,-2));
         TextView slogan=text("Önce incele, sonra aç.",14,WHITE,false); slogan.setGravity(android.view.Gravity.CENTER); header.addView(slogan,new LinearLayout.LayoutParams(-1,-2));
-        LinearLayout.LayoutParams headerParams=new LinearLayout.LayoutParams(-1,-2); headerParams.setMargins(dp(16),dp(12),dp(16),0); root.addView(header,headerParams);
-        ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true);
+        LinearLayout.LayoutParams headerParams=new LinearLayout.LayoutParams(-1,-2); headerParams.setMargins(dp(16),dp(12),dp(16),0); root.addView(header,headerParams); header.setOnClickListener(v->resetHome()); header.setContentDescription("QR Güvenlik — başlangıç ekranına dön");
+        scroll=new ScrollView(this); scroll.setFillViewport(true);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout content=new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL); content.setPadding(dp(16),dp(16),dp(16),dp(20)); scroll.addView(content);
         LinearLayout scan=panel(content);
@@ -64,31 +70,45 @@ public class MainActivity extends Activity {
         camera.setOnClickListener(v->startCameraScan());
         Button gallery=button("Galeriden QR seç",0xffe0f2fe,0xff075985); add(scan,gallery,8);
         gallery.setOnClickListener(v->{ Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("image/*"); i.addCategory(Intent.CATEGORY_OPENABLE); startActivityForResult(i,PICK); });
+        selectedImage=new ImageView(this); selectedImage.setAdjustViewBounds(true); selectedImage.setScaleType(ImageView.ScaleType.FIT_CENTER); selectedImage.setContentDescription("Seçilen QR görseli"); selectedImage.setMaxHeight(dp(200)); selectedImage.setVisibility(View.GONE); add(scan,selectedImage,8);
+        Button report=button("Rapor",PARLIAMENT,WHITE); add(scan,report,8); report.setOnClickListener(v->startActivity(new Intent(this,ReportActivity.class)));
         LinearLayout manual=panel(content); manual.addView(text("Manuel inceleme",17,NAVY,true));
         input=new EditText(this); input.setTextColor(NAVY); input.setHintTextColor(MUTED); input.setHint("Bağlantı veya QR içeriği"); input.setTextSize(15); input.setMinLines(2); input.setMaxLines(4); input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setPadding(dp(12),dp(10),dp(12),dp(10)); input.setBackground(shape(BG,BORDER,8)); add(manual,input,10);
         Button analyze=button("İçeriği analiz et",BLUE,WHITE); add(manual,analyze,8);
-        analyze.setOnClickListener(v->showResult(input.getText().toString()));
+        analyze.setOnClickListener(v->{generation++; hideImage(); showResult(input.getText().toString(),"Manuel",true);});
         resultBox=panel(content); resultBox.setVisibility(View.GONE);
         TextView sign=text("Muhammed Yusuf OLGUN",12,MUTED,false); sign.setGravity(android.view.Gravity.CENTER); add(content,sign,12);
-        if(state!=null && state.containsKey("raw")) showResult(state.getString("raw",""));
+        if(state!=null && state.containsKey("raw")) showResult(state.getString("raw",""),state.getString("source","Manuel"),false);
     }
 
-    private void showResult(String raw) {
+    private void hideImage(){if(selectedImage!=null){selectedImage.setImageDrawable(null);selectedImage.setVisibility(View.GONE);}}
+    private void resetHome(){
+        generation++; current=""; source="Manuel"; hideImage(); input.setText(""); resultBox.removeAllViews(); resultBox.setVisibility(View.GONE); input.clearFocus();
+        android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+        if(imm!=null)imm.hideSoftInputFromWindow(input.getWindowToken(),0);
+        scroll.post(()->scroll.scrollTo(0,0));
+    }
+    private void showResult(String raw,String origin,boolean save) {
         if(raw==null || raw.trim().isEmpty()) { Toast.makeText(this,"İçerik bulunamadı.",Toast.LENGTH_SHORT).show(); return; }
-        current=raw;
+        current=raw; source=origin;
         RiskAnalyzer.Result r=RiskAnalyzer.analyze(raw);
+        if(save)reports.add(origin,r);
         resultBox.removeAllViews(); resultBox.setVisibility(View.VISIBLE);
         resultBox.addView(text("Analiz sonucu",19,NAVY,true));
         int fg=r.risk==2?0xff991b1b:r.risk==1?0xff92400e:0xff166534;
         int bg=r.risk==2?0xfffee2e2:r.risk==1?0xfffef3c7:0xffdcfce7;
         TextView status=text(r.label(),17,fg,true); status.setPadding(dp(12),dp(10),dp(12),dp(10)); status.setBackground(shape(bg,bg,8)); add(resultBox,status,9);
-        add(resultBox,text("Tür: "+r.type,14,NAVY,true),12);
+        add(resultBox,text("Tür: "+r.type+" • "+origin,14,NAVY,true),12);
+        add(resultBox,text("Gösterge puanı: "+r.score+"/100 (olasılık veya güvenilirlik yüzdesi değildir)",13,MUTED,true),8);
         if(!r.host.isEmpty()) { TextView host=text("Gerçek hedef (sunucu): "+r.host,15,NAVY,true); host.setTextIsSelectable(true); add(resultBox,host,6); }
         add(resultBox,text("QR içeriği (ham veri)",13,MUTED,true),12);
         TextView payload=text(displayRaw(raw),15,NAVY,false); payload.setTextIsSelectable(true); payload.setPadding(dp(12),dp(10),dp(12),dp(10)); payload.setBackground(shape(BG,BORDER,8)); add(resultBox,payload,5);
         add(resultBox,text("Tespit edilen göstergeler",15,NAVY,true),14);
         for(String f:r.findings) add(resultBox,text("• "+f,14,MUTED,false),5);
+        add(resultBox,text("Güvenlik önerileri",15,NAVY,true),14);
+        for(String rec:r.recommendations)add(resultBox,text("• "+rec,14,MUTED,false),5);
+        if(r.risk==2 && r.type.equals("İnternet bağlantısı"))add(resultBox,text("Yüksek risk nedeniyle tarayıcıda açma engellendi.",14,0xff991b1b,true),8);
         add(resultBox,text("Düşük risk, güvenli site anlamına gelmez. Yönlendirmeler, site içeriği ve itibarı çevrimdışı doğrulanamaz.",12,MUTED,false),10);
         Button copy=button("Ham içeriği kopyala",0xffe0f2fe,0xff075985); add(resultBox,copy,12);
         copy.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("İçerik kopyalansın mı?").setMessage("QR içeriği özel bilgiler veya parola içerebilir.").setNegativeButton("Vazgeç",null).setPositiveButton("Kopyala",(d,w)->{
@@ -107,7 +127,7 @@ public class MainActivity extends Activity {
                 }).show());
         }
         Button clear=button("Sonucu temizle",BG,MUTED); add(resultBox,clear,8);
-        clear.setOnClickListener(v->{current=""; input.setText(""); resultBox.removeAllViews(); resultBox.setVisibility(View.GONE);});
+        clear.setOnClickListener(v->resetHome());
         resultBox.post(()->resultBox.requestRectangleOnScreen(new android.graphics.Rect(0,0,resultBox.getWidth(),dp(360)),true));
     }
     private static String displayRaw(String raw) {
@@ -137,15 +157,16 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request==SCAN) {
-            if(result==RESULT_OK && data!=null) showResult(data.getStringExtra(CameraScanActivity.EXTRA_CONTENT));
+            if(result==RESULT_OK && data!=null) {generation++; hideImage(); showResult(data.getStringExtra(CameraScanActivity.EXTRA_CONTENT),"Kamera",true);}
             return;
         }
         if(request==PICK && result==RESULT_OK && data!=null && data.getData()!=null) {
             Uri uri=data.getData();
+            resetHome(); final int task=++generation;
             Toast.makeText(this,"Görsel inceleniyor…",Toast.LENGTH_SHORT).show();
             worker.execute(()->{
                 String decoded=null;
-                Bitmap bitmap=null;
+                Bitmap bitmap=null, thumbnail=null;
                 try {
                     BitmapFactory.Options opt=new BitmapFactory.Options(); opt.inJustDecodeBounds=true;
                     try(InputStream stream=getContentResolver().openInputStream(uri)) { BitmapFactory.decodeStream(stream,null,opt); }
@@ -153,7 +174,7 @@ public class MainActivity extends Activity {
                     while(Math.max(opt.outWidth,opt.outHeight)/opt.inSampleSize>2400) opt.inSampleSize*=2;
                     try(InputStream stream=getContentResolver().openInputStream(uri)) { bitmap=BitmapFactory.decodeStream(stream,null,opt); }
                     if(bitmap!=null) {
-                        int w=bitmap.getWidth(),h=bitmap.getHeight(); int[] pixels=new int[w*h]; bitmap.getPixels(pixels,0,w,0,0,w,h);
+                        int w=bitmap.getWidth(),h=bitmap.getHeight(); float scale=Math.min(1f,520f/Math.max(w,h)); thumbnail=Bitmap.createScaledBitmap(bitmap,Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)),true); if(thumbnail==bitmap)thumbnail=bitmap.copy(Bitmap.Config.ARGB_8888,false); int[] pixels=new int[w*h]; bitmap.getPixels(pixels,0,w,0,0,w,h);
                         RGBLuminanceSource source=new RGBLuminanceSource(w,h,pixels);
                         Map<DecodeHintType,Object> hints=new EnumMap<>(DecodeHintType.class);
                         hints.put(DecodeHintType.POSSIBLE_FORMATS,Collections.singletonList(BarcodeFormat.QR_CODE)); hints.put(DecodeHintType.TRY_HARDER,Boolean.TRUE);
@@ -161,11 +182,11 @@ public class MainActivity extends Activity {
                         try { decoded=reader.decode(new BinaryBitmap(new HybridBinarizer(source)),hints).getText(); } catch(ReaderException e) { decoded=reader.decode(new BinaryBitmap(new HybridBinarizer(source.invert())),hints).getText(); }
                     }
                 } catch(Exception e) { /* No readable QR in image */ } finally { if(bitmap!=null) bitmap.recycle(); }
-                final String value=decoded; runOnUiThread(()->{if(isDestroyed() || isFinishing()) return; if(value!=null) showResult(value); else Toast.makeText(this,"Görselde okunabilir QR kod bulunamadı.",Toast.LENGTH_LONG).show();});
+                final String value=decoded; final Bitmap photo=thumbnail; runOnUiThread(()->{if(isDestroyed() || isFinishing() || task!=generation) {if(photo!=null)photo.recycle();return;} if(photo!=null){selectedImage.setImageBitmap(photo);selectedImage.setVisibility(View.VISIBLE);} if(value!=null) showResult(value,"Galeri",true); else Toast.makeText(this,"Görselde okunabilir QR kod bulunamadı.",Toast.LENGTH_LONG).show();});
             });
         }
     }
-    @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); if(!current.isEmpty()) out.putString("raw",current); }
+    @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); if(!current.isEmpty()) {out.putString("raw",current);out.putString("source",source);} }
     @Override protected void onDestroy() { worker.shutdownNow(); super.onDestroy(); }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private GradientDrawable shape(int fill,int stroke,int radius) { GradientDrawable d=new GradientDrawable(); d.setColor(fill); d.setCornerRadius(dp(radius)); d.setStroke(dp(1),stroke); return d; }
